@@ -814,6 +814,7 @@
 
       <div style="margin-top:22px; padding-top:16px; border-top:1px solid var(--border); font-size:12px; color:var(--text-muted);">
         Gunakan akun Guru untuk mengelola ujian atau NIS/Username Siswa untuk mengikuti ujian.
+          <div style="margin-top:6px; opacity:0.7;">Versi aplikasi 2.1 (impor Word tanpa library luar)</div>
       </div>
     </div>
   </div>
@@ -1028,7 +1029,7 @@
                 <input type="text" id="setSchoolAddress" class="form-control">
               </div>
               <div class="form-group">
-                <label>Unggah Logo Baru dari Komputer (PNG/JPG - Tersimpan Otomatis ke Google Drive)</label>
+                <label>Unggah Logo Baru dari Komputer (PNG/JPG - Tersimpan Otomatis ke Supabase Storage)</label>
                 <input type="file" id="setLogoFileInput" class="form-control" accept="image/*">
               </div>
               <div style="margin-top:16px;">
@@ -1285,7 +1286,7 @@
           <div class="page-header">
             <div class="page-title">
               <h1>Impor Soal dari Microsoft Word (.docx) Beserta Gambar</h1>
-              <p>Ekstraksi otomatis teks soal, pilihan jawaban, kunci, pembahasan, dan gambar langsung ke Google Drive.</p>
+              <p>Ekstraksi otomatis stimulus, teks soal, pilihan jawaban, kunci, pembahasan, dan gambar. Gambar disimpan di Supabase Storage.</p>
             </div>
             <button class="btn btn-primary" onclick="handleDownloadWordTemplate()">
               <i class="fa-solid fa-download"></i> Download Template Resmi Word (.docx)
@@ -1313,7 +1314,7 @@
                 <i class="fa-solid fa-magnifying-glass"></i> Baca & Validasi Dokumen Word
               </button>
               <span style="font-size:12.5px; color:var(--text-muted);">
-                * Gambar di dalam dokumen Word akan otomatis diekstrak ke Google Drive dan ditampilkan pada tabel preview di bawah.
+                * Gambar di dalam dokumen Word akan otomatis diekstrak ke Supabase Storage dan ditampilkan pada tabel preview di bawah.
               </span>
             </div>
           </div>
@@ -1954,6 +1955,9 @@
     }
 
     async function uploadToSupabaseStorage(folder, b64, mime) {
+      if (SUPABASE_URL.startsWith('ISI_') || SUPABASE_ANON_KEY.startsWith('ISI_')) {
+        throw new Error('Koneksi Supabase belum diisi (SUPABASE_URL / SUPABASE_ANON_KEY di index.html), sehingga gambar tidak dapat diunggah.');
+      }
       const ext = ((mime || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '');
       const path = `${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
       const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${path}`, {
@@ -1991,11 +1995,10 @@
     }
 
     async function supabaseRpc(funcName, args) {
+      if (funcName === 'generateOfficialWordTemplate') return buildOfficialWordTemplate();
+      if (funcName === 'parseWordDocumentForPreview') return parseWordFileForPreview(args[1] || {});
       if (SUPABASE_URL.startsWith('ISI_') || SUPABASE_ANON_KEY.startsWith('ISI_')) {
         throw new Error('Koneksi Supabase belum diisi. Isi SUPABASE_URL dan SUPABASE_ANON_KEY di index.html.');
-      }
-      if (funcName === 'generateOfficialWordTemplate' || funcName === 'parseWordDocumentForPreview') {
-        return { success: false, message: 'Impor soal dari Word belum tersedia pada versi Supabase. Silakan input soal lewat Bank Soal.' };
       }
       const prepared = await prepareSupabaseArgs(funcName, args);
       const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/cbt_api`, {
@@ -2027,6 +2030,509 @@
             reject(err);
           });
       });
+    }
+
+    /* =====================================================================
+       IMPOR SOAL DARI WORD (.docx) - diproses 100% di browser
+       - Template dan pembaca .docx memakai fitur bawaan browser (tanpa library luar)
+       - Gambar di dokumen diunggah ke Supabase Storage
+       Tag yang dikenali: [NOMOR] [JENIS] [BOBOT] [KESULITAN] [SKOR]
+       [STIMULUS] [STIMULUS-AKHIR] [SOAL] [A]-[F] [1],[2].. [KUNCI] [PEMBAHASAN]
+       ===================================================================== */
+    function wordXmlEscape(s) {
+      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function wordPara(parts, after) {
+      const runs = parts.map(x =>
+        `<w:r><w:rPr>${x.b ? '<w:b/>' : ''}${x.c ? `<w:color w:val="${x.c}"/>` : ''}${x.sz ? `<w:sz w:val="${x.sz}"/>` : ''}</w:rPr>` +
+        `<w:t xml:space="preserve">${wordXmlEscape(x.t)}</w:t></w:r>`).join('');
+      return `<w:p><w:pPr><w:spacing w:after="${after == null ? 80 : after}"/></w:pPr>${runs}</w:p>`;
+    }
+
+    async function buildOfficialWordTemplate() {
+      const TAG = '1F4E9A';
+      const T = (tag, text) => wordPara([{ t: '[' + tag + '] ', b: true, c: TAG }, { t: text || '' }]);
+      const N = (text, bold, size) => wordPara([{ t: text, b: !!bold, sz: size }]);
+      const body = [
+        N('TEMPLATE RESMI IMPOR SOAL - CBT SD NEGERI 2 KEMIRIOMBO', true, 30),
+        N('Cara pakai: tulis setiap soal memakai tag di awal paragraf (satu tag per paragraf). Hapus contoh di bawah garis, lalu isi dengan soal Anda. Gambar boleh disisipkan langsung di bawah tag [SOAL], [A] sampai [F], atau [STIMULUS].'),
+        N('Daftar tag:', true),
+        N('- [NOMOR] nomor soal. Tag ini memulai soal baru.'),
+        N('- [JENIS] PG | PGK | BENAR_SALAH | MENJODOHKAN | ESSAY'),
+        N('- [BOBOT] angka (contoh 1 atau 2). [KESULITAN] Mudah / Sedang / Sukar. [SKOR] PARTIAL atau FULL (opsional, untuk PGK).'),
+        N('- [STIMULUS] bacaan/gambar yang dipakai bersama. Berlaku untuk semua soal setelahnya sampai muncul [STIMULUS-AKHIR]. Soal dengan stimulus sama otomatis tampil satu halaman saat ujian.'),
+        N('- [SOAL] teks soal. [A] sampai [F] pilihan jawaban. [KUNCI] contoh: B atau A, C. [PEMBAHASAN] opsional.'),
+        N('- Benar/Salah dan Menjodohkan: tulis [1], [2], dst dengan format  pernyataan => BENAR/SALAH  (atau  premis => pasangan).'),
+        N('=== CONTOH SOAL (hapus dari baris ini ke bawah, lalu isi soal Anda) ===', true),
+        T('STIMULUS', 'Kopi Temanggung'),
+        N('Kopi merupakan komoditas unggulan di lereng Gunung Sumbing dan Sindoro. Petani menanam kopi di dataran tinggi sejak puluhan tahun lalu. Aroma khasnya membuat kopi ini dicari pembeli dari berbagai daerah.'),
+        T('NOMOR', '1'), T('JENIS', 'PG'), T('BOBOT', '1'), T('KESULITAN', 'Sedang'),
+        T('SOAL', 'Di mana petani menanam kopi menurut teks di atas?'),
+        T('A', 'Di pantai'), T('B', 'Di dataran tinggi'), T('C', 'Di rawa'), T('D', 'Di gurun'),
+        T('KUNCI', 'B'), T('PEMBAHASAN', 'Teks menyebut kopi ditanam di dataran tinggi.'),
+        T('NOMOR', '2'), T('JENIS', 'PGK'), T('BOBOT', '2'), T('KESULITAN', 'Sedang'),
+        T('SOAL', 'Pilih pernyataan yang sesuai dengan teks (jawaban boleh lebih dari satu).'),
+        T('A', 'Kopi menjadi komoditas unggulan'), T('B', 'Kopi hanya tumbuh di pantai'), T('C', 'Aroma kopi dicari pembeli'),
+        T('KUNCI', 'A, C'),
+        T('NOMOR', '3'), T('JENIS', 'BENAR_SALAH'), T('BOBOT', '2'), T('KESULITAN', 'Mudah'),
+        T('SOAL', 'Tentukan pernyataan berikut BENAR atau SALAH.'),
+        T('1', 'Kopi ditanam di lereng gunung => BENAR'),
+        T('2', 'Kopi hanya dijual di daerah asalnya => SALAH'),
+        T('STIMULUS-AKHIR', ''),
+        T('NOMOR', '4'), T('JENIS', 'MENJODOHKAN'), T('BOBOT', '2'), T('KESULITAN', 'Sedang'),
+        T('SOAL', 'Jodohkan provinsi dengan ibu kotanya.'),
+        T('1', 'Jawa Tengah => Semarang'),
+        T('2', 'Jawa Barat => Bandung'),
+        T('3', 'Jawa Timur => Surabaya'),
+        T('NOMOR', '5'), T('JENIS', 'ESSAY'), T('BOBOT', '5'), T('KESULITAN', 'Sukar'),
+        T('SOAL', 'Jelaskan manfaat menjaga kebersihan lingkungan sekolah!')
+      ].join('');
+
+      const documentXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body +
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>';
+      const b64 = wordBuildZipBase64([
+        { name: '[Content_Types].xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' },
+        { name: '_rels/.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>' },
+        { name: 'word/document.xml', text: documentXml }
+      ]);
+      return { success: true, base64Docx: b64, fileName: 'Template_Soal_CBT_SDN2_Kemiriombo.docx' };
+    }
+
+    /* ---------- ZIP minimal tanpa library (tulis & baca .docx) ---------- */
+    const WORD_CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[n] = c >>> 0;
+      }
+      return t;
+    })();
+
+    function wordCrc32(bytes) {
+      let c = 0xFFFFFFFF;
+      for (let i = 0; i < bytes.length; i++) c = WORD_CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+      return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function wordBytesToBase64(bytes) {
+      let s = '';
+      const CH = 0x8000;
+      for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+      return btoa(s);
+    }
+
+    function wordBuildZipBase64(files) {
+      const enc = new TextEncoder();
+      const u16 = v => [v & 255, (v >>> 8) & 255];
+      const u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+      const parts = [];
+      const central = [];
+      let offset = 0;
+      files.forEach(f => {
+        const nameB = enc.encode(f.name);
+        const data = enc.encode(f.text);
+        const crc = wordCrc32(data);
+        const local = new Uint8Array([
+          ...u32(0x04034b50), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21),
+          ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameB.length), ...u16(0)
+        ]);
+        parts.push(local, nameB, data);
+        central.push(new Uint8Array([
+          ...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21),
+          ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameB.length), ...u16(0), ...u16(0),
+          ...u16(0), ...u16(0), ...u32(0), ...u32(offset)
+        ]), nameB);
+        offset += local.length + nameB.length + data.length;
+      });
+      let cdSize = 0;
+      central.forEach(c => { cdSize += c.length; });
+      const end = new Uint8Array([
+        ...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length),
+        ...u32(cdSize), ...u32(offset), ...u16(0)
+      ]);
+      const all = parts.concat(central, [end]);
+      let total = 0;
+      all.forEach(a => { total += a.length; });
+      const out = new Uint8Array(total);
+      let pos = 0;
+      all.forEach(a => { out.set(a, pos); pos += a.length; });
+      return wordBytesToBase64(out);
+    }
+
+    function wordReadZipEntries(bytes) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let eocd = -1;
+      for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+        if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      }
+      if (eocd < 0) throw new Error('File ini bukan dokumen Word (.docx) yang valid.');
+      const count = dv.getUint16(eocd + 10, true);
+      let p = dv.getUint32(eocd + 16, true);
+      const dec = new TextDecoder();
+      const entries = {};
+      for (let i = 0; i < count; i++) {
+        if (dv.getUint32(p, true) !== 0x02014b50) break;
+        const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+        const name = dec.decode(bytes.subarray(p + 46, p + 46 + nlen));
+        entries[name] = { method: dv.getUint16(p + 10, true), csize: dv.getUint32(p + 20, true), off: dv.getUint32(p + 42, true) };
+        p += 46 + nlen + elen + clen;
+      }
+      return entries;
+    }
+
+    async function wordReadZipFile(bytes, entry) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const start = entry.off + 30 + dv.getUint16(entry.off + 26, true) + dv.getUint16(entry.off + 28, true);
+      const raw = bytes.subarray(start, start + entry.csize);
+      if (entry.method === 0) return raw;
+      if (entry.method === 8) {
+        if (typeof DecompressionStream === 'undefined') {
+          throw new Error('Browser Anda terlalu lama untuk membaca file Word. Perbarui Chrome, Edge, Firefox, atau Safari.');
+        }
+        const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        return new Uint8Array(await new Response(stream).arrayBuffer());
+      }
+      throw new Error('Format kompresi dokumen Word tidak didukung.');
+    }
+
+    /* ---------- Pembaca isi dokumen Word (document.xml) ---------- */
+    async function wordDocxToLines(bytes, onImage) {
+      const entries = wordReadZipEntries(bytes);
+      if (!entries['word/document.xml']) throw new Error('File ini bukan dokumen Word (.docx) yang valid.');
+      const dec = new TextDecoder('utf-8');
+      const readText = async name => dec.decode(await wordReadZipFile(bytes, entries[name]));
+      const doc = new DOMParser().parseFromString(await readText('word/document.xml'), 'application/xml');
+      if (doc.getElementsByTagName('parsererror').length) throw new Error('Isi dokumen Word tidak dapat dibaca.');
+
+      const rels = {};
+      if (entries['word/_rels/document.xml.rels']) {
+        const rd = new DOMParser().parseFromString(await readText('word/_rels/document.xml.rels'), 'application/xml');
+        Array.from(rd.getElementsByTagName('Relationship')).forEach(r => { rels[r.getAttribute('Id')] = r.getAttribute('Target'); });
+      }
+
+      const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+      const imgCache = {};
+      const getImage = async rid => {
+        if (!rid || !rels[rid]) return '';
+        if (imgCache[rid] !== undefined) return imgCache[rid];
+        const target = rels[rid];
+        const segs = target.startsWith('/') ? [] : ['word'];
+        target.split('/').forEach(sg => {
+          if (sg === '..') segs.pop(); else if (sg && sg !== '.') segs.push(sg);
+        });
+        const path = segs.join('/');
+        const ent = entries[path];
+        const mime = MIME[path.split('.').pop().toLowerCase()];
+        imgCache[rid] = '';
+        if (ent && mime) imgCache[rid] = await onImage(wordBytesToBase64(await wordReadZipFile(bytes, ent)), mime);
+        return imgCache[rid];
+      };
+
+      const child = (el, name) => Array.from(el.children).find(c => c.localName === name);
+      const flagOn = (rPr, name) => {
+        const el = rPr && child(rPr, name);
+        if (!el) return false;
+        const v = el.getAttribute('w:val');
+        return !(v === '0' || v === 'false' || v === 'none');
+      };
+
+      const runToRich = async (r, imgs) => {
+        const rPr = child(r, 'rPr');
+        let text = '';
+        for (const c of Array.from(r.children)) {
+          const ln = c.localName;
+          if (ln === 't') text += c.textContent;
+          else if (ln === 'tab') text += ' ';
+          else if (ln === 'br' || ln === 'cr') text += '\n';
+          else if (ln === 'drawing' || ln === 'pict' || ln === 'object') {
+            const ids = new Set();
+            Array.from(c.getElementsByTagName('*')).forEach(e => {
+              if (e.localName === 'blip') ids.add(e.getAttribute('r:embed'));
+              else if (e.localName === 'imagedata') ids.add(e.getAttribute('r:id'));
+            });
+            for (const id of ids) { const u = await getImage(id); if (u) imgs.push(u); }
+          }
+        }
+        if (!text) return '';
+        let out = text;
+        const va = rPr && child(rPr, 'vertAlign');
+        const vv = va ? va.getAttribute('w:val') : '';
+        if (vv === 'superscript') out = '^' + out; else if (vv === 'subscript') out = '_' + out;
+        if (text.trim()) {
+          if (flagOn(rPr, 'u')) out = '<u>' + out + '</u>';
+          if (flagOn(rPr, 'i')) out = '<i>' + out + '</i>';
+          if (flagOn(rPr, 'b')) out = '<b>' + out + '</b>';
+        }
+        return out;
+      };
+
+      const CONTAINERS = ['hyperlink', 'ins', 'smartTag', 'sdt', 'sdtContent', 'fldSimple', 'customXml'];
+      const inlineToRich = async (node, imgs) => {
+        let out = '';
+        for (const c of Array.from(node.children)) {
+          const ln = c.localName;
+          if (ln === 'r') out += await runToRich(c, imgs);
+          else if (CONTAINERS.includes(ln)) out += await inlineToRich(c, imgs);
+          else if (ln === 'oMath' || ln === 'oMathPara') {
+            out += Array.from(c.getElementsByTagName('*')).filter(e => e.localName === 't').map(e => e.textContent).join('');
+          }
+        }
+        return out;
+      };
+
+      const tidy = s => s.replace(/<\/b><b>/g, '').replace(/<\/i><i>/g, '').replace(/<\/u><u>/g, '');
+      const lines = [];
+      const pushPara = async p => {
+        const imgs = [];
+        const rich = tidy(await inlineToRich(p, imgs));
+        const pPr = child(p, 'pPr');
+        const numbered = !!(pPr && child(pPr, 'numPr'));
+        const pre = (numbered && !wordPlain(rich).startsWith('[')) ? '\u2022 ' : '';
+        rich.split('\n').forEach((seg, i) => {
+          lines.push({ rich: (i === 0 ? pre : '') + seg.replace(/[ \t\u00a0]+/g, ' ').trim(), imgs: i === 0 ? imgs : [] });
+        });
+      };
+      const walk = async parent => {
+        for (const el of Array.from(parent.children)) {
+          const ln = el.localName;
+          if (ln === 'p') await pushPara(el);
+          else if (ln === 'sdt' || ln === 'sdtContent') await walk(ln === 'sdt' ? (child(el, 'sdtContent') || el) : el);
+          else if (ln === 'tbl') {
+            for (const tr of Array.from(el.children).filter(c => c.localName === 'tr')) {
+              const imgs = [];
+              const cells = [];
+              for (const tc of Array.from(tr.children).filter(c => c.localName === 'tc')) {
+                let t = '';
+                for (const p of Array.from(tc.children).filter(c => c.localName === 'p')) {
+                  t += (t ? ' ' : '') + tidy(await inlineToRich(p, imgs)).replace(/\s+/g, ' ').trim();
+                }
+                cells.push(t);
+              }
+              lines.push({ rich: cells.join(' | '), imgs });
+            }
+          }
+        }
+      };
+      await walk(child(doc.documentElement, 'body'));
+      return lines;
+    }
+
+    async function parseWordFileForPreview(p) {
+      try {
+        const bin = atob(p.base64Data || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const lines = await wordDocxToLines(bytes, (b64, mime) => uploadToSupabaseStorage('impor', b64, mime));
+        const questions = parseWordLinesToQuestions(lines);
+        if (questions.length === 0) {
+          return { success: false, message: 'Tidak ada soal ditemukan. Pastikan dokumen memakai tag [NOMOR], [JENIS], [SOAL], dst. sesuai Template Resmi.' };
+        }
+        return { success: true, questions, totalRead: questions.length };
+      } catch (e) {
+        return { success: false, message: 'Gagal membaca dokumen Word: ' + ((e && e.message) || e) };
+      }
+    }
+
+    function wordCleanRich(s) {
+      // seimbangkan tag <b><i><u> agar tidak ada penutup/pembuka yatim
+      let out = String(s || '');
+      ['b', 'i', 'u'].forEach(t => {
+        let depth = 0;
+        out = out.replace(new RegExp('<(/?)' + t + '>', 'g'), (m, close) => {
+          if (!close) { depth++; return m; }
+          if (depth === 0) return '';
+          depth--; return m;
+        });
+        while (depth-- > 0) out += '</' + t + '>';
+      });
+      return out.replace(/<(b|i|u)>\s*<\/\1>/g, '').trim();
+    }
+
+    function wordPlain(s) { return String(s || '').replace(/<\/?[biu]>/gi, '').trim(); }
+
+    function wordStripTag(rich) {
+      return wordCleanRich(String(rich).replace(/^(?:\s|<\/?[biu]>)*\[[^\]]*\](?:\s|<\/?[biu]>)*/i, ''));
+    }
+
+    function wordNormalizeType(raw) {
+      const s = String(raw || '').toUpperCase().replace(/[^A-Z]+/g, '_').replace(/^_+|_+$/g, '');
+      const map = {
+        PG: 'PG', PILIHAN_GANDA: 'PG',
+        PGK: 'PGK', PILIHAN_GANDA_KOMPLEKS: 'PGK', KOMPLEKS: 'PGK',
+        BENAR_SALAH: 'BENAR_SALAH', BENARSALAH: 'BENAR_SALAH', BS: 'BENAR_SALAH',
+        MENJODOHKAN: 'MENJODOHKAN', JODOH: 'MENJODOHKAN', MATCHING: 'MENJODOHKAN',
+        ESSAY: 'ESSAY', ESAI: 'ESSAY', URAIAN: 'ESSAY'
+      };
+      return map[s] || '';
+    }
+
+    function parseWordLinesToQuestions(lines) {
+      const questions = [];
+      let q = null;
+      let stim = { text: '', img: '' };
+      let stimTarget = null;
+      let sec = null;
+
+      const newQ = () => {
+        q = {
+          Number: questions.length + 1, QuestionType: '', Weight: 1, Difficulty: 'Sedang', ScoringMode: 'PARTIAL',
+          QuestionText: '', QuestionImageURL: '', StimulusText: stim.text, StimulusImageURL: stim.img,
+          Discussion: '', Options: [], AnswerKeyRaw: ''
+        };
+        questions.push(q);
+        sec = null;
+        stimTarget = null;
+      };
+      const join = (a, b, sep) => (a && b) ? a + sep + b : (a || b);
+
+      const append = (rich, imgs) => {
+        if (!sec) return;
+        const img = (imgs && imgs[0]) || '';
+        if (sec.kind === 'stim') {
+          stim.text = join(stim.text, rich, '\n');
+          if (img && !stim.img) stim.img = img;
+          if (stimTarget) { stimTarget.StimulusText = stim.text; stimTarget.StimulusImageURL = stim.img; }
+        } else if (sec.kind === 'soal' && q) {
+          q.QuestionText = join(q.QuestionText, rich, '\n');
+          if (img && !q.QuestionImageURL) q.QuestionImageURL = img;
+        } else if (sec.kind === 'opt' && sec.opt) {
+          sec.opt.OptionText = join(sec.opt.OptionText, rich, ' ');
+          if (img && !sec.opt.OptionImageURL) sec.opt.OptionImageURL = img;
+        } else if (sec.kind === 'bahas' && q) {
+          q.Discussion = join(q.Discussion, rich, '\n');
+        }
+      };
+
+      for (const ln of lines) {
+        const plain = wordPlain(ln.rich);
+        const m = plain.match(/^\[\s*([^\]\n]{1,30}?)\s*\]/);
+        if (!m) {
+          if (plain || (ln.imgs && ln.imgs.length)) append(wordCleanRich(ln.rich), ln.imgs);
+          continue;
+        }
+        const tag = m[1].toUpperCase().replace(/\s+/g, '-');
+        const rest = wordStripTag(ln.rich);
+        const restPlain = wordPlain(rest);
+
+        if (tag === 'STIMULUS') {
+          stim = { text: '', img: '' };
+          sec = { kind: 'stim' };
+          stimTarget = (q && !q.QuestionText && q.Options.length === 0) ? q : null;
+          append(rest, ln.imgs);
+        } else if (tag === 'STIMULUS-AKHIR' || tag === 'TANPA-STIMULUS' || tag === 'AKHIR-STIMULUS') {
+          stim = { text: '', img: '' };
+          stimTarget = null;
+          sec = null;
+        } else if (tag === 'NOMOR') {
+          newQ();
+        } else {
+          if (!q) newQ();
+          if (tag === 'JENIS') {
+            if (q.QuestionType) newQ();
+            q.QuestionType = wordNormalizeType(restPlain);
+            q._rawType = restPlain;
+            sec = null;
+          } else if (tag === 'BOBOT') {
+            const v = parseFloat(restPlain.replace(',', '.'));
+            q.Weight = (isFinite(v) && v > 0) ? v : 1;
+            sec = null;
+          } else if (tag === 'KESULITAN') {
+            const d = restPlain.toLowerCase();
+            q.Difficulty = d.startsWith('mud') ? 'Mudah' : (d.startsWith('suk') || d.startsWith('sul')) ? 'Sukar' : 'Sedang';
+            sec = null;
+          } else if (tag === 'SKOR') {
+            q.ScoringMode = /FULL|MUTLAK|PENUH/i.test(restPlain) ? 'FULL' : 'PARTIAL';
+            sec = null;
+          } else if (tag === 'SOAL') {
+            if (q.QuestionText) newQ();
+            sec = { kind: 'soal' };
+            append(rest, ln.imgs);
+          } else if (tag === 'KUNCI') {
+            q.AnswerKeyRaw = restPlain.toUpperCase();
+            sec = null;
+          } else if (tag === 'PEMBAHASAN') {
+            sec = { kind: 'bahas' };
+            append(rest, ln.imgs);
+          } else if (/^[A-F]$/.test(tag)) {
+            const opt = { OptionLabel: tag, OptionText: '', OptionImageURL: '', PairText: '', IsCorrect: false };
+            q.Options.push(opt);
+            sec = { kind: 'opt', opt };
+            append(rest, ln.imgs);
+          } else if (/^\d{1,2}$/.test(tag)) {
+            const parts = rest.split(/\s*(?:=>|->|\u2192)\s*/);
+            const opt = { OptionLabel: String(q.Options.length + 1), OptionText: '', OptionImageURL: '', PairText: '', IsCorrect: false };
+            opt.OptionText = wordCleanRich(parts[0] || '');
+            opt.PairText = wordPlain(parts.slice(1).join(' '));
+            q.Options.push(opt);
+            sec = { kind: 'opt', opt };
+            if (ln.imgs && ln.imgs[0]) opt.OptionImageURL = ln.imgs[0];
+          } else {
+            append(wordCleanRich(ln.rich), ln.imgs);   // tag tidak dikenal dianggap teks biasa
+          }
+        }
+      }
+
+      // ---- finalisasi & validasi
+      questions.forEach((x, i) => {
+        x.Number = i + 1;
+        x.QuestionText = wordCleanRich(x.QuestionText);
+        x.Discussion = wordCleanRich(x.Discussion);
+        x.errors = [];
+
+        const keys = [];
+        String(x.AnswerKeyRaw || '').split(/[\s,;\/&]+/).filter(Boolean).forEach(t => {
+          if (/^[A-F]+$/.test(t)) t.split('').forEach(c => { if (!keys.includes(c)) keys.push(c); });
+        });
+
+        if (!x.QuestionType) {
+          if (x._rawType) {
+            x.errors.push('Jenis soal "' + x._rawType + '" tidak dikenal (gunakan PG, PGK, BENAR_SALAH, MENJODOHKAN, ESSAY).');
+          } else if (x.Options.length && x.Options.every(o => /^[A-F]$/.test(o.OptionLabel))) {
+            x.QuestionType = keys.length > 1 ? 'PGK' : 'PG';
+          } else {
+            x.errors.push('Jenis soal belum diisi.');
+          }
+        }
+        if (!x.QuestionText) x.errors.push('Teks soal ([SOAL]) kosong.');
+
+        if (x.QuestionType === 'PG' || x.QuestionType === 'PGK') {
+          x.Options.forEach(o => { o.IsCorrect = keys.includes(o.OptionLabel); });
+          if (x.Options.length < 2) x.errors.push('Pilihan jawaban minimal 2 ([A], [B], ...).');
+          if (x.Options.some(o => !o.OptionText && !o.OptionImageURL)) x.errors.push('Ada pilihan jawaban yang kosong.');
+          if (keys.length === 0) x.errors.push('Kunci jawaban ([KUNCI]) belum diisi.');
+          else if (keys.some(k => !x.Options.some(o => o.OptionLabel === k))) x.errors.push('Kunci jawaban tidak cocok dengan pilihan yang ada.');
+          if (x.QuestionType === 'PG' && keys.length > 1) x.errors.push('Soal PG hanya boleh 1 kunci. Gunakan PGK untuk lebih dari satu.');
+          x.AnswerKeyRaw = keys.join(', ');
+        } else if (x.QuestionType === 'BENAR_SALAH') {
+          if (x.Options.length < 1) x.errors.push('Tambahkan pernyataan [1], [2], ... dengan format: pernyataan => BENAR/SALAH.');
+          x.Options.forEach((o, k) => {
+            o.OptionLabel = String(k + 1);
+            const v = String(o.PairText || '').toUpperCase().trim();
+            if (['BENAR', 'B', 'TRUE', 'YA'].includes(v)) { o.PairText = 'BENAR'; o.IsCorrect = true; }
+            else if (['SALAH', 'S', 'FALSE', 'TIDAK'].includes(v)) { o.PairText = 'SALAH'; o.IsCorrect = false; }
+            else x.errors.push('Pernyataan ' + (k + 1) + ': tulis BENAR atau SALAH setelah tanda =>.');
+          });
+          x.AnswerKeyRaw = '';
+        } else if (x.QuestionType === 'MENJODOHKAN') {
+          if (x.Options.length < 2) x.errors.push('Menjodohkan minimal 2 pasangan: [1] premis => pasangan.');
+          x.Options.forEach((o, k) => {
+            o.OptionLabel = String(k + 1);
+            o.IsCorrect = true;
+            if (!o.OptionText && !o.OptionImageURL) x.errors.push('Pasangan ' + (k + 1) + ': premis kosong.');
+            if (!o.PairText) x.errors.push('Pasangan ' + (k + 1) + ': tulis pasangan setelah tanda =>.');
+          });
+          x.AnswerKeyRaw = '';
+        } else if (x.QuestionType === 'ESSAY') {
+          x.Options = [];
+          x.AnswerKeyRaw = 'Koreksi manual';
+        }
+        delete x._rawType;
+        x.isValid = x.errors.length === 0;
+      });
+      return questions;
     }
 
     function readFileAsBase64(file) {
@@ -3072,7 +3578,7 @@
             <input type="text" id="mdlQImageUrl" class="form-control" oninput="updateRealtimeQuestionPreview()" value="${escapeHtml(q.QuestionImageURL || '')}" placeholder="https://...">
           </div>
           <div class="form-group" style="margin:0;">
-            <label>Upload Gambar Soal ke Google Drive</label>
+            <label>Upload Gambar Soal (Supabase Storage)</label>
             <input type="file" id="mdlQImageFile" class="form-control" accept="image/*">
           </div>
         </div>
@@ -3358,7 +3864,7 @@
         link.remove();
         showToast('Template Word berhasil diunduh!', 'success');
       } else {
-        showToast('Gagal mengunduh template Word.', 'error');
+        showToast((res && res.message) || 'Gagal mengunduh template Word.', 'error');
       }
     }
 
@@ -3378,7 +3884,7 @@
       const res = await callBackend(
         'parseWordDocumentForPreview',
         [STATE.token, { fileName: fileData.fileName, base64Data: fileData.base64 }],
-        'Mengekstrak teks & gambar dari dokumen Word ke Google Drive...'
+        'Mengekstrak teks & gambar dari dokumen Word...'
       );
 
       if (!res.success) {
@@ -3441,6 +3947,7 @@
               <div style="font-size:11.5px; margin-top:4px;">Bobot: ${q.Weight} | ${escapeHtml(q.Difficulty)}</div>
             </td>
             <td style="max-width:300px;">
+              ${(q.StimulusText || q.StimulusImageURL) ? `<div style="margin-bottom:6px;"><span class="badge badge-yellow"><i class="fa-solid fa-book-open"></i> Stimulus #${stimBadgeId(q.StimulusText, q.StimulusImageURL)}</span></div>` : ''}
               <div>${formatRichText(q.QuestionText)}</div>
               ${qImgHtml}
             </td>
